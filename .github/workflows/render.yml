@@ -22,13 +22,14 @@ concurrency:
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 300
     env:
       SERIES: ${{ github.event.client_payload.series || github.event.inputs.series }}
       CALLBACK_URL: ${{ github.event.client_payload.callback_url || github.event.inputs.callback_url }}
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       CHANNEL_NAME: "Rise & Remember"
+      TTS_VOICE: "en-GB-RyanNeural"
     steps:
       - uses: actions/checkout@v4
 
@@ -50,6 +51,17 @@ jobs:
         run: |
           TAG=$(jq -r .tag out/result.json)
           gh release create "$TAG" out/*.mp4 out/thumbnail.jpg --title "$TAG" --notes "Auto-rendered by Rise & Remember"
+
+      - name: Remember the topic (no repeats)
+        run: |
+          git config user.name "render-bot"
+          git config user.email "render-bot@users.noreply.github.com"
+          git add data/used_topics.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Log used topic"
+            git pull --rebase
+            git push
+          fi
 
       - name: Tell n8n it worked
         if: success() && env.CALLBACK_URL != ''
