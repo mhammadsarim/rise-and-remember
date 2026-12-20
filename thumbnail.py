@@ -205,9 +205,15 @@ STYLES = {"bold": _style_bold, "cinematic": _style_cinematic, "minimal": _style_
 
 
 def make_thumbnail(prompt, text, style, out_path, channel="Rise & Remember", seed=None,
-                   fallback_query="cinematic sunrise mountains"):
+                   fallback_query="cinematic sunrise mountains", accent=None, bg_image=None):
+    global EMBER
+    if accent:
+        EMBER = tuple(accent)
     seed = seed if seed is not None else random.randint(1, 10 ** 6)
-    bg = get_background(prompt, seed, fallback_query)
+    if bg_image is not None:
+        bg = ImageOps.fit(bg_image.convert("RGB"), (W, H), Image.LANCZOS)
+    else:
+        bg = get_background(prompt, seed, fallback_query)
     bg = ImageEnhance.Contrast(bg).enhance(1.1)
     bg = ImageEnhance.Color(bg).enhance(1.12)
     fn = STYLES.get(str(style).lower()) or random.choice(list(STYLES.values()))
