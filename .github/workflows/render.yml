@@ -1,0 +1,158 @@
+name: Render video (3D)
+
+on:
+  repository_dispatch:
+    types: [render-video]
+  workflow_dispatch:
+    inputs:
+      series:
+        description: Series JSON (for manual tests)
+        required: true
+      callback_url:
+        description: Optional n8n callback URL
+        required: false
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  CALLBACK_URL: ${{ github.event.client_payload.callback_url || github.event.inputs.callback_url }}
+  CHANNEL_NAME: "Rise & Remember"
+  TTS_VOICE: "en-GB-RyanNeural"
+
+jobs:
+  # 1) Plan: voice every scene, build the timeline, sound effects and music. One job, a few minutes.
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    env:
+      SERIES: ${{ github.event.client_payload.series || github.event.inputs.series }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install ffmpeg and Python packages
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          pip install -r requirements.txt
+      - name: Build the plan
+        id: plan
+        run: python pipeline3d.py prep
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: |
+            plan/timeline.json
+            plan/series_meta.json
+            plan/*.m4a
+          retention-days: 1
+
+  # 2) Render: the video is cut into chunks and every chunk renders on its own free runner, in parallel.
+  render:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: true
+      max-parallel: 20
+      matrix: ${{ fromJson(needs.prep.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies, ffmpeg and Chromium
+        run: |
+          npm ci
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          npx playwright-core install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: plan
+      - name: Render ${{ matrix.name }}
+        run: |
+          mkdir -p chunks
+          if [ -n "${{ matrix.still }}" ]; then
+            node render3d.mjs --timeline plan/timeline.json --video "${{ matrix.video }}" --still "${{ matrix.still }}" --png "chunks/${{ matrix.name }}.png"
+          else
+            node render3d.mjs --timeline plan/timeline.json --video "${{ matrix.video }}" --from ${{ matrix.from }} --to ${{ matrix.to }} --out "chunks/${{ matrix.name }}.mp4"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.name }}
+          path: chunks/${{ matrix.name }}.*
+          retention-days: 1
+
+  # 3) Finish: join chunks, add voice + music + effects, make the thumbnail, publish the files.
+  finish:
+    needs: [prep, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install ffmpeg and Python packages
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg jq
+          pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          merge-multiple: true
+          path: chunks
+      - name: Assemble the final videos
+        run: python pipeline3d.py finish
+      - name: Publish files as a release
+        run: |
+          TAG=$(jq -r .tag out/result.json)
+          gh release create "$TAG" out/*.mp4 out/thumbnail.jpg --title "$TAG" --notes "Auto-rendered by Rise & Remember (3D)"
+      - name: Remember the topic (no repeats)
+        run: |
+          git config user.name "render-bot"
+          git config user.email "render-bot@users.noreply.github.com"
+          git add data/used_topics.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Log used topic"
+            for i in 1 2 3 4; do git pull --rebase && git push && break || sleep 5; done
+          fi
+      - name: Tell n8n it worked
+        run: |
+          if [ -n "$CALLBACK_URL" ]; then
+            jq -n --arg repo "$GITHUB_REPOSITORY" --slurpfile r out/result.json '{status:"ok", repo:$repo, result:$r[0]}' \
+              | curl -sS -X POST -H "Content-Type: application/json" -d @- "$CALLBACK_URL"
+          fi
+      - name: Delete temporary artifacts
+        if: always()
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' \
+            | xargs -r -I{} gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/{}" || true
+
+  notify-failure:
+    needs: [prep, render, finish]
+    if: ${{ always() && (needs.prep.result == 'failure' || needs.render.result == 'failure' || needs.finish.result == 'failure') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tell n8n it failed
+        run: |
+          if [ -n "$CALLBACK_URL" ]; then
+            curl -sS -X POST -H "Content-Type: application/json" -d '{"status":"failed"}' "$CALLBACK_URL"
+          fi
