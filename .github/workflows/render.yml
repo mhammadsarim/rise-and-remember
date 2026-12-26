@@ -27,7 +27,7 @@ jobs:
       CHANNEL_NAME: "Rise & Remember"
       TTS_VOICE: "en-GB-RyanNeural"
       IMAGE_MODEL_SHORT: klein
-      IMAGE_MODEL_LONG: schnell
+      IMAGE_MODEL_LONG: hybrid
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +40,8 @@ jobs:
           sudo apt-get install -y ffmpeg jq fontconfig
           sudo apt-get install -y fonts-montserrat || true
           pip install -r requirements.txt requests
+          pip install onnxruntime opencv-python-headless
+          curl -sSfL -o depth.onnx https://github.com/fabio-sim/Depth-Anything-ONNX/releases/download/v2.0.0/depth_anything_v2_vits.onnx
       - uses: actions/cache/restore@v4
         with:
           path: img_cache
