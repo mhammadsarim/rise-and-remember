@@ -1,83 +1,412 @@
-Run python make_video.py
-Traceback (most recent call last):
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/urllib3/connectionpool.py", line 540, in _make_request
-    response = conn.getresponse()
-               ^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/urllib3/connection.py", line 664, in getresponse
-    httplib_response = super().getresponse()
-                       ^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/http/client.py", line 1443, in getresponse
-    response.begin()
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/http/client.py", line 337, in begin
-    version, status, reason = self._read_status()
-                              ^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/http/client.py", line 298, in _read_status
-    line = str(self.fp.readline(_MAXLINE + 1), "iso-8859-1")
-               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/socket.py", line 718, in readinto
-    return self._sock.recv_into(b)
-           ^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/ssl.py", line 1327, in recv_into
-    return self.read(nbytes, buffer)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/ssl.py", line 1179, in read
-    return self._sslobj.read(len, buffer)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-TimeoutError: The read operation timed out
+"""Rise & Remember: one new AI picture per narration line, camera moves, captions, voice, music.
+Reuses voice and audio helpers from pipeline3d.py (keep that file in the repo).
+  python make_video.py        reads SERIES (JSON) and writes out/
+"""
+import base64, hashlib, io, json, math, os, re, subprocess, sys, time
+from datetime import datetime, timezone
+from multiprocessing import Pool
+from pathlib import Path
 
-The above exception was the direct cause of the following exception:
+import requests
+from PIL import Image, ImageDraw, ImageFont
 
-Traceback (most recent call last):
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/requests/adapters.py", line 696, in send
-    resp = conn.urlopen(
-           ^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/urllib3/connectionpool.py", line 837, in urlopen
-    retries = retries.increment(
-              ^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/urllib3/util/retry.py", line 519, in increment
-    raise reraise(type(error), error, _stacktrace)
-          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/urllib3/util/util.py", line 39, in reraise
-    raise value
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/urllib3/connectionpool.py", line 783, in urlopen
-    response = self._make_request(
-               ^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/urllib3/connectionpool.py", line 542, in _make_request
-    self._raise_timeout(err=e, url=url, timeout_value=read_timeout)
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/urllib3/connectionpool.py", line 373, in _raise_timeout
-    raise ReadTimeoutError(
-urllib3.exceptions.ReadTimeoutError: HTTPSConnectionPool(host='generativelanguage.googleapis.com', port=443): Read timed out. (read timeout=300)
+import pipeline3d as base
 
-During handling of the above exception, another exception occurred:
+FPS = 30
+OUT, WORK, CACHE = Path("out"), Path("work"), Path("img_cache")
+CHANNEL = os.getenv("CHANNEL_NAME", "Rise & Remember")
+KLEIN = "@cf/black-forest-labs/flux-2-klein-4b"
+SCHNELL = "@cf/black-forest-labs/flux-1-schnell"
+STYLES = {
+    "cinematic3d": "high-end cinematic 3D animated film still, realistic proportions, expressive faces, detailed skin, cloth and stone, "
+                   "volumetric light, depth of field, rich period-accurate architecture",
+    "realistic": "photorealistic historical epic film still, natural skin texture, period-accurate costumes and architecture, "
+                 "35mm lens, dramatic natural light",
+    "illustrated": "hand painted graphic-novel illustration, bold confident linework, expressive characters, detailed painted backgrounds",
+}
+STYLE = STYLES.get(os.getenv("STYLE", "cinematic3d"), STYLES["cinematic3d"])
+MOVES = ["in", "out", "left", "right", "up", "in", "down", "out"]
 
-Traceback (most recent call last):
-  File "/home/runner/work/rise-and-remember/rise-and-remember/make_video.py", line 407, in <module>
-    main()
-  File "/home/runner/work/rise-and-remember/rise-and-remember/make_video.py", line 374, in main
-    f, secs, _, pics = make(f"part{no}", fmt, title, [unit(p)], mood, accent, chars)
-                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/runner/work/rise-and-remember/rise-and-remember/make_video.py", line 287, in make
-    c, s = direct(title, [i[0] for i in items], chars)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/runner/work/rise-and-remember/rise-and-remember/make_video.py", line 96, in direct
-    data = gemini(ask)
-           ^^^^^^^^^^^
-  File "/home/runner/work/rise-and-remember/rise-and-remember/make_video.py", line 61, in gemini
-    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/requests/api.py", line 134, in post
-    return request("post", url, data=data, json=json, **kwargs)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/requests/api.py", line 71, in request
-    return session.request(method=method, url=url, **kwargs)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/requests/sessions.py", line 651, in request
-    resp = self.send(prep, **send_kwargs)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/requests/sessions.py", line 784, in send
-    r = adapter.send(request, **kwargs)
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/requests/adapters.py", line 742, in send
-    raise ReadTimeout(e, request=request)
-requests.exceptions.ReadTimeout: HTTPSConnectionPool(host='generativelanguage.googleapis.com', port=443): Read timed out. (read timeout=300)
-Error: Process completed with exit code 1.
+
+# ------------------------------------------------------------------ lines
+def lines_of(text, lo, hi):
+    parts = []
+    for s in base.split_sentences(text):
+        if len(s.split()) <= hi:
+            parts.append(s); continue
+        buf = ""
+        for c in re.split(r"(?<=[,;:])\s+", s):
+            if buf and len((buf + " " + c).split()) > hi:
+                parts.append(buf); buf = c
+            else:
+                buf = (buf + " " + c).strip()
+        parts.append(buf)
+    out = []
+    for p in parts:
+        if out and (len(out[-1].split()) < lo) and len((out[-1] + " " + p).split()) <= hi:
+            out[-1] += " " + p
+        else:
+            out.append(p)
+    return out
+
+
+# ------------------------------------------------------------------ art director (Gemini)
+def gemini(prompt):
+    keys = [k.strip() for k in os.environ["GEMINI_API_KEYS"].split(",") if k.strip()]
+    main_model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+    models = [main_model, main_model, "gemini-flash-lite-latest"]   # the lite model is the faster backup
+    body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.9, "responseMimeType": "application/json", "maxOutputTokens": 16000}}
+    last = ""
+    for attempt in range(9):
+        model = models[attempt % len(models)]
+        print(f"art director: try {attempt + 1} with {model}", flush=True)
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                              headers={"x-goog-api-key": keys[attempt % len(keys)]}, json=body, timeout=150)
+            if r.ok:
+                txt = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"])
+                return json.loads(txt)
+            last = f"{r.status_code}: {r.text[:400]}"
+            if r.status_code in (400, 403):
+                raise RuntimeError("Gemini refused the request. " + last)
+        except (requests.RequestException, KeyError, IndexError, ValueError) as e:
+            last = str(e)[:400]
+        print("art director failed: " + last, flush=True)
+        time.sleep(min(10 + 5 * attempt, 40))
+    raise RuntimeError("Gemini art direction failed: " + last)
+
+
+def direct(title, lines, known):
+    chars, shots = dict(known), []
+    for start in range(0, len(lines), 12):
+        batch = lines[start:start + 12]
+        ask = f"""You are the art director and cinematographer of a history channel. Story: "{title}".
+For EVERY numbered narration line below, invent one NEW picture that shows exactly what that line says.
+Rules:
+- Never repeat a composition. Alternate wide establishing shots with big crowds, close-ups of faces or hands, low hero angles,
+  aerial views, over-the-shoulder shots, interiors, streets, ships, camps, maps seen on a table.
+- Name the concrete place, buildings, background, weather, light, clothing, objects, what each person is doing and feeling.
+- Historically accurate for the period and region. No invented events. No gore, nudity, modern objects or any written text.
+- Each prompt 40 to 70 words, self-contained (the image model sees nothing else).
+- "characters": recurring people, at most 4. "look" is a fixed physical description (age, face, hair, clothing). Keep ids already defined.
+- "chars": ids visible in that shot (0 to 2).
+Already defined characters: {json.dumps(chars)}
+Previous shots (do something different): {json.dumps([s['prompt'][:120] for s in shots[-3:]])}
+Lines:
+""" + "\n".join(f"{i + 1}. {l}" for i, l in enumerate(batch)) + """
+Return JSON: {"characters":[{"id":"","look":""}],"shots":[{"n":1,"prompt":"","chars":[]}]}"""
+        data = gemini(ask)
+        for c in data.get("characters", []):
+            if c.get("id") and len(chars) < 4:
+                chars.setdefault(c["id"], c.get("look", ""))
+        got = {int(s.get("n", 0)): s for s in data.get("shots", [])}
+        for i, line in enumerate(batch):
+            s = got.get(i + 1) or {"prompt": f"Historical scene from {title}: {line}", "chars": []}
+            shots.append({"prompt": s["prompt"], "chars": [c for c in s.get("chars", []) if c in chars][:2]})
+    return chars, shots
+
+
+# ------------------------------------------------------------------ images (Cloudflare Workers AI)
+class QuotaError(RuntimeError):
+    pass
+
+
+def cf_image(model, prompt, w, h, refs=()):
+    url = f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CF_ACCOUNT_ID']}/ai/run/{model}"
+    head = {"Authorization": f"Bearer {os.environ['CF_API_TOKEN']}"}
+    if model == SCHNELL:
+        r = requests.post(url, headers=head, json={"prompt": prompt[:2000], "steps": 4}, timeout=180)
+    else:
+        files = [("prompt", (None, prompt)), ("width", (None, str(w))), ("height", (None, str(h)))]
+        files += [(f"input_image_{i}", (f"r{i}.jpg", b, "image/jpeg")) for i, b in enumerate(refs)]
+        r = requests.post(url, headers=head, files=files, timeout=180)
+    if r.ok:
+        return Image.open(io.BytesIO(base64.b64decode(r.json()["result"]["image"]))).convert("RGB")
+    if "3036" in r.text or "4006" in r.text or "daily free allocation" in r.text:
+        raise QuotaError("Cloudflare free daily limit is used up. It resets at 00:00 UTC (5:00 AM Pakistan). "
+                         "Then open this run and press 'Re-run failed jobs'; finished pictures are kept.")
+    raise RuntimeError(f"Cloudflare {r.status_code}: {r.text[:300]}")
+
+
+def picture(model, prompt, w, h, refs=()):
+    name = hashlib.sha1(f"{model}{w}{h}{prompt}".encode() + b"".join(refs)).hexdigest()[:20]
+    path = CACHE / f"{name}.jpg"
+    if path.exists():
+        return path
+    full = f"{prompt}. {STYLE}. No text, no captions, no watermark."
+    for attempt in range(4):
+        try:
+            cf_image(model, full, w, h, refs).save(path, quality=94)
+            return path
+        except QuotaError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            print(f"image attempt {attempt + 1} failed: {e}")
+            if attempt >= 1:   # a safety filter or a bad reference: simplify
+                refs = ()
+                full = f"Calm, non-violent historical scene: {prompt[:220]}. {STYLE}. No text."
+            time.sleep(4 * (attempt + 1))
+    raise RuntimeError("Could not create an image for: " + prompt[:120])
+
+
+def small_ref(path):
+    im = Image.open(path); im.thumbnail((500, 500)); b = io.BytesIO(); im.save(b, "JPEG", quality=90)
+    return b.getvalue()
+
+
+# ------------------------------------------------------------------ frames
+def font(size):
+    for f in ("Montserrat:weight=205", "DejaVu Sans:style=Bold"):
+        p = subprocess.run(["fc-match", "-f", "%{file}", f], capture_output=True, text=True).stdout
+        if p:
+            ft = ImageFont.truetype(p, size)
+            try:
+                ft.set_variation_by_name("ExtraBold")   # variable font files open as Thin
+            except Exception:  # noqa: BLE001
+                pass
+            return ft
+    return ImageFont.load_default(size)
+
+
+def cover(path, w, h):
+    im = Image.open(path).convert("RGB")
+    s = max(w / im.width, h / im.height) * 1.0
+    im = im.resize((math.ceil(im.width * s), math.ceil(im.height * s)), Image.LANCZOS)
+    x, y = (im.width - w) // 2, (im.height - h) // 2
+    return im.crop((x, y, x + w, y + h))
+
+
+def moved(im, move, p):
+    """Smooth sub-pixel zoom or pan. p runs from 0 to 1."""
+    w, h = im.size
+    e = 0.5 - 0.5 * math.cos(math.pi * min(max(p, 0), 1))
+    z, cx, cy = 1.14, w / 2, h / 2
+    if move == "in": z = 1.02 + .16 * e
+    elif move == "out": z = 1.18 - .16 * e
+    vw, vh = w / z, h / z
+    fx, fy = w - vw, h - vh
+    if move in ("left", "right"):
+        cx = vw / 2 + fx * (e if move == "right" else 1 - e)
+    if move in ("up", "down"):
+        cy = vh / 2 + fy * (e if move == "down" else 1 - e)
+    return im.transform((w, h), Image.AFFINE, (vw / w, 0, cx - vw / 2, 0, vh / h, cy - vh / 2), Image.BICUBIC)
+
+
+def caption(words, active, w, h, accent):
+    size = int(w * .072) if h > w else int(h * .068)
+    f = font(size)
+    layer = Image.new("RGBA", (w, h)); d = ImageDraw.Draw(layer)
+    space = d.textlength(" ", font=f)
+    rows, row, used = [], [], 0
+    for i, t in enumerate(words):
+        tw = d.textlength(t.upper(), font=f)
+        if row and used + space + tw > w * .86:
+            rows.append((row, used)); row, used = [], 0
+        used += (space if row else 0) + tw; row.append((i, t.upper(), tw))
+    rows.append((row, used))
+    y = int(h * (.70 if h > w else .82))
+    for row, used in rows:
+        x = (w - used) / 2
+        for i, t, tw in row:
+            d.text((x, y), t, font=f, fill=accent if i == active else "white", stroke_width=max(3, size // 13), stroke_fill="black")
+            x += tw + space
+        y += int(size * 1.25)
+    return layer
+
+
+def scene_clip(job):
+    w, h, n = job["w"], job["h"], job["frames"]
+    im = cover(job["image"], w, h)
+    prev = moved(cover(job["prev"][0], w, h), job["prev"][1], 1) if job["prev"] else None
+    top = Image.new("RGBA", (w, h)); d = ImageDraw.Draw(top)
+    d.text((w / 2, h * .035), CHANNEL.upper(), font=font(int(min(w, h) * .026)), fill=job["accent"], anchor="mm",
+           stroke_width=2, stroke_fill="black")
+    if job["label"]:
+        f = font(int(min(w, h) * .036)); box = d.textbbox((w * .05, h * .075), job["label"].upper(), font=f)
+        d.rounded_rectangle((box[0] - 16, box[1] - 12, box[2] + 16, box[3] + 12), 10, fill=job["accent"])
+        d.text((w * .05, h * .075), job["label"].upper(), font=f, fill="black")
+    per = 3 if h > w else 6
+    groups = [job["words"][i:i + per] for i in range(0, len(job["words"]), per)]
+    enc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+                            "-r", str(FPS), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                            "-pix_fmt", "yuv420p", job["out"]], stdin=subprocess.PIPE)
+    cache = {}
+    for k in range(n):
+        t = k / FPS
+        frame = moved(im, job["move"], k / max(n - 1, 1))
+        if prev is not None and k < 8:
+            frame = Image.blend(prev, frame, (k + 1) / 9)
+        frame.paste(top, (0, 0), top)
+        for gi, g in enumerate(groups):
+            end = groups[gi + 1][0][0] if gi + 1 < len(groups) else g[-1][1] + .4
+            if g[0][0] <= t < end:
+                active = max([i for i, x in enumerate(g) if x[0] <= t] or [0])
+                if (gi, active) not in cache:
+                    cache[(gi, active)] = caption([x[2] for x in g], active, w, h, job["accent"])
+                frame.paste(cache[(gi, active)], (0, 0), cache[(gi, active)])
+                break
+        enc.stdin.write(frame.tobytes())
+    enc.stdin.close()
+    if enc.wait():
+        raise RuntimeError("ffmpeg failed on " + job["out"])
+    return job["out"]
+
+
+def thumbnail(path, text, accent):
+    im = cover(path, 1280, 720)
+    shade = Image.new("RGBA", im.size); d = ImageDraw.Draw(shade)
+    for y in range(330, 720):
+        d.line([(0, y), (1280, y)], fill=(0, 0, 0, int(225 * (y - 330) / 390)))
+    im.paste(shade, (0, 0), shade)
+    d = ImageDraw.Draw(im); size = 130
+    while size > 50 and d.textlength(text.upper(), font=font(size)) > 1180:
+        size -= 6
+    d.text((640, 620), text.upper(), font=font(size), fill=accent, anchor="mm", stroke_width=10, stroke_fill="black")
+    im.save(OUT / "thumbnail.jpg", quality=90, optimize=True)
+
+
+# ------------------------------------------------------------------ one video
+def make(vid, fmt, title, text_units, mood, accent, chars):
+    short = fmt == "short"
+    w, h = (1080, 1920) if short else (1920, 1080)
+    gw, gh = (720, 1280) if short else (1280, 720)
+    model = os.getenv("IMAGE_MODEL_SHORT" if short else "IMAGE_MODEL_LONG", "klein" if short else "schnell")
+    model = SCHNELL if model == "schnell" else KLEIN
+
+    items = []   # (line, label, chapter title)
+    for u in text_units:
+        labels = list(u.get("labels") or [])
+        ls = lines_of(u["narration"], *((6, 18) if short else (15, 30)))
+        step = max(1, len(ls) // (len(labels) or 1))
+        for i, l in enumerate(ls):
+            lab = labels[i // step] if labels and i % step == 0 and i // step < len(labels) else ""
+            items.append((l, base.clean_text(lab)[:30], u.get("title") if i == 0 else None))
+
+    plan = CACHE / f"art_{vid}_{hashlib.sha1(json.dumps(items).encode()).hexdigest()[:10]}.json"
+    if plan.exists():
+        art = json.loads(plan.read_text())
+    else:
+        c, s = direct(title, [i[0] for i in items], chars)
+        art = {"chars": c, "shots": s}; plan.write_text(json.dumps(art))
+    chars.update(art["chars"])
+
+    refs = {}
+    if model == KLEIN:
+        for cid, look in art["chars"].items():
+            refs[cid] = small_ref(picture(KLEIN, f"Character portrait, waist up, plain background: {look}", 512, 512))
+
+    pics = []
+    for n, shot in enumerate(art["shots"], 1):
+        seen = [c for c in shot["chars"] if c in art["chars"]]
+        prompt = shot["prompt"]
+        if model == KLEIN:
+            used = [c for c in seen if c in refs]
+            prompt += "".join(f" The person '{c}' looks exactly like the person in image {i}." for i, c in enumerate(used))
+            pics.append(picture(model, prompt, gw, gh, [refs[c] for c in used]))
+        else:
+            prompt += "".join(f" {c}: {art['chars'][c]}." for c in seen)
+            pics.append(picture(model, prompt, gw, gh))
+        print(f"{vid}: picture {n}/{len(art['shots'])}", flush=True)
+
+    voiced = []
+    for i, (line, _, _) in enumerate(items):
+        wav = str(WORK / f"{vid}_{i:03d}.wav")
+        words, dur = base.synth(line, wav)
+        voiced.append([wav, words, dur])
+    if short:
+        total = sum(v[2] for v in voiced) + .25 * len(voiced)
+        if total > 58:
+            f = min(1.3, total / 58)
+            for i, v in enumerate(voiced):
+                fast = v[0].replace(".wav", "_f.wav"); base.tempo(v[0], fast, f)
+                voiced[i] = [fast, [(a / f, b / f, x) for a, b, x in v[1]], v[2] / f]
+
+    jobs, audio, sfx, chapters, t_frames = [], [], [], [], 0
+    for i, ((line, label, chapter), (wav, words, dur)) in enumerate(zip(items, voiced)):
+        lead = .8 if chapter else .1
+        frames = round((lead + dur + .15) * FPS)
+        start = t_frames / FPS
+        if chapter:
+            chapters.append({"start": 0 if not chapters else round(start, 1), "title": base.clean_text(chapter)}); sfx.append((start, "riser"))
+        elif i:
+            sfx.append((start - .05, "whoosh"))
+        audio.append((start + lead, wav))
+        jobs.append(dict(w=w, h=h, frames=frames, accent=accent, image=str(pics[i]), move=MOVES[i % len(MOVES)],
+                         prev=(str(pics[i - 1]), MOVES[(i - 1) % len(MOVES)]) if i else None,
+                         label=label or (base.clean_text(chapter)[:30] if chapter else ""),
+                         words=[(lead + a, lead + b, x) for a, b, x in words], out=str(WORK / f"{vid}_{i:03d}.mp4")))
+        t_frames += frames
+
+    with Pool(os.cpu_count() or 2) as pool:
+        clips = pool.map(scene_clip, jobs)
+    lst = WORK / f"{vid}.txt"; lst.write_text("".join(f"file '{Path(c).resolve()}'\n" for c in clips))
+    total = t_frames / FPS
+    aac = WORK / f"{vid}.m4a"
+    base.build_audio(vid, audio, total, sfx, mood, aac.resolve(), WORK.resolve())
+    final = OUT / ("long.mp4" if not short else f"{vid}.mp4")
+    base.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-i", aac, "-map", "0:v", "-map", "1:a", "-c", "copy",
+              "-shortest", "-movflags", "+faststart", final])
+    return final, round(total, 1), chapters, pics
+
+
+def main():
+    for d in (OUT, WORK, CACHE):
+        d.mkdir(exist_ok=True)
+    raw = os.getenv("SERIES") or Path("data/test-series.json").read_text()
+    s = json.loads(raw)
+    fmt = s.get("format", "short")
+    title = s.get("title") or "History"
+    mood = str(s.get("mood") or "wisdom").lower()
+    accent = base.ACCENTS.get(mood, "#ff5a1f")
+
+    def unit(p, name=None):
+        text = " ".join(x.get("text", "") for x in (p.get("scenes") or []))
+        labels = p.get("labels") or [x["label"] for x in (p.get("scenes") or []) if x.get("label")]
+        return {"narration": text or p.get("narration", ""), "labels": labels, "title": name}
+
+    chars, result, first_pics = {}, {"format": fmt, "title": title}, None
+    if fmt == "long":
+        units = [unit(c, c.get("title") or f"Part {i}") for i, c in enumerate(s["chapters"], 1)]
+        f, secs, chapters, first_pics = make("long", fmt, title, units, mood, accent, chars)
+        result.update(video={"file": f.name, "seconds": secs}, chapters=chapters)
+    else:
+        result["parts"] = []
+        for i, p in enumerate(s["parts"], 1):
+            no = p.get("part", i)
+            f, secs, _, pics = make(f"part{no}", fmt, title, [unit(p)], mood, accent, chars)
+            first_pics = first_pics or pics
+            result["parts"].append({"part": no, "file": f.name, "seconds": secs})
+
+    model = SCHNELL if os.getenv("IMAGE_MODEL_THUMB") == "schnell" else KLEIN
+    hook = " ".join(f"{k}: {v}." for k, v in list(chars.items())[:1])
+    try:
+        art = picture(model, f"Dramatic YouTube thumbnail image about {title}: huge expressive face in the foreground, epic scene behind. {hook}", 1280, 720)
+    except Exception as e:  # noqa: BLE001
+        print("thumbnail image failed, using a scene:", e); art = first_pics[0]
+    thumbnail(art, base.clean_text(s.get("thumbnail_text") or " ".join(title.split()[:4])), accent)
+
+    tag = re.sub(r"[^A-Za-z0-9._-]+", "-", str(s.get("series_id", "series")))[:60].strip("-") or "series"
+    if not os.getenv("SERIES"):
+        tag += f"-test-{int(time.time())}"
+    result.update(tag=tag, thumbnail_file="thumbnail.jpg", synthetic=True,
+                  credits="- Facts adapted from Wikipedia (CC BY-SA 4.0). Pictures and voice are computer-generated.")
+    (OUT / "result.json").write_text(json.dumps(result))
+    key = s.get("wiki_title") or s.get("topic")
+    if key and os.getenv("SERIES"):
+        p = Path("data/used_topics.json")
+        try:
+            data = json.loads(p.read_text())
+        except Exception:  # noqa: BLE001
+            data = {"used": []}
+        used = data if isinstance(data, list) else data.get("used", [])
+        used.append({"key": str(key).lower(), "title": title, "format": fmt, "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")})
+        p.write_text(json.dumps({"used": used}, indent=1))
+    print("done", json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except QuotaError as e:
+        print(f"::error::{e}"); sys.exit(1)
