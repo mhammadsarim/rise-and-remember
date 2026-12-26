@@ -48,6 +48,7 @@ jobs:
           key: img-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: img-${{ github.run_id }}-
       - name: Make the video
+        timeout-minutes: 150
         env:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
