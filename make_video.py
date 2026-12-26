@@ -4,7 +4,7 @@ Reuses voice and audio helpers from pipeline3d.py (keep that file in the repo).
 """
 import base64, hashlib, io, json, math, os, re, subprocess, sys, time
 from datetime import datetime, timezone
-from multiprocessing import Pool
+from multiprocessing import get_context
 from pathlib import Path
 
 import requests
@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 import numpy as np
 
 import motion
+import music
 import pipeline3d as base
 
 FPS = 30
@@ -364,12 +365,17 @@ def make(vid, fmt, title, text_units, mood, accent, chars):
         job["fx"] = motion.effects_for(art["shots"][i]["prompt"] + " " + items[i][0])
         if i:
             job["prev"] = (job["prev"][0], job["prev"][1], jobs[i - 1]["frames"], jobs[i - 1]["fx"])
-    with Pool(os.cpu_count() or 2) as pool:
-        clips = pool.map(scene_clip, jobs)
+    motion._session = None
+    clips = []
+    # "spawn" starts clean workers; forking after the depth model has run can freeze them.
+    with get_context("spawn").Pool(os.cpu_count() or 2) as pool:
+        for clip in pool.imap(scene_clip, jobs):
+            clips.append(clip)
+            print(f"{vid}: rendered scene {len(clips)}/{len(jobs)}", flush=True)
     lst = WORK / f"{vid}.txt"; lst.write_text("".join(f"file '{Path(c).resolve()}'\n" for c in clips))
     total = t_frames / FPS
     aac = WORK / f"{vid}.m4a"
-    base.build_audio(vid, audio, total, sfx, mood, aac.resolve(), WORK.resolve())
+    music.build_audio(vid, audio, total, sfx, mood, title + " " + " ".join(i[0] for i in items), aac.resolve(), WORK.resolve())
     final = OUT / ("long.mp4" if not short else f"{vid}.mp4")
     base.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-i", aac, "-map", "0:v", "-map", "1:a", "-c", "copy",
               "-shortest", "-movflags", "+faststart", final])
