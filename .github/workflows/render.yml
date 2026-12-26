@@ -72,4 +72,5 @@ jobs:
             | curl -sS -X POST -H "Content-Type: application/json" -d @- "$CALLBACK_URL"
       - name: Tell n8n it failed
         if: failure() && env.CALLBACK_URL != ''
-        run: curl -sS -X POST -H "Content-Type: application/json" -d '{"status":"failed"}' "$CALLBACK_URL"
+        run: |
+          curl -sS -X POST -H "Content-Type: application/json" -d '{"status":"failed"}' "$CALLBACK_URL"
