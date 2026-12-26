@@ -10,6 +10,9 @@ from pathlib import Path
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+import numpy as np
+
+import motion
 import pipeline3d as base
 
 FPS = 30
@@ -78,7 +81,7 @@ def gemini(prompt):
 
 
 def direct(title, lines, known):
-    chars, shots = dict(known), []
+    chars, shots, worn = dict(known), [], {}
     for start in range(0, len(lines), 12):
         batch = lines[start:start + 12]
         ask = f"""You are the art director and cinematographer of a history channel. Story: "{title}".
@@ -90,12 +93,17 @@ Rules:
 - Historically accurate for the period and region. No invented events. No gore, nudity, modern objects or any written text.
 - Each prompt 40 to 70 words, self-contained (the image model sees nothing else).
 - "characters": recurring people, at most 4. "look" is a fixed physical description (age, face, hair, clothing). Keep ids already defined.
-- "chars": ids visible in that shot (0 to 2).
+- "chars": ids visible in that shot (0 to 2). Whenever a line is about one of these people (by name, title, "he" or "she"),
+  show that person and list the id. Never draw a main character without listing the id.
+- Each "look" describes ONLY the permanent face: age, face shape, skin, eyes, nose, hair colour, beard. No clothing, crown or hat. It never changes.
+- "outfits": for every id in "chars", what that person wears in THIS shot, matching their status and situation at this point of the story
+  (a poor man in rags; the same man, once crowned, in royal robes and a crown). Keep the same outfit until the story gives a reason to change.
 Already defined characters: {json.dumps(chars)}
+Latest outfits so far: {json.dumps(worn)}
 Previous shots (do something different): {json.dumps([s['prompt'][:120] for s in shots[-3:]])}
 Lines:
 """ + "\n".join(f"{i + 1}. {l}" for i, l in enumerate(batch)) + """
-Return JSON: {"characters":[{"id":"","look":""}],"shots":[{"n":1,"prompt":"","chars":[]}]}"""
+Return JSON: {"characters":[{"id":"","look":""}],"shots":[{"n":1,"prompt":"","chars":[],"outfits":{"id":"clothing"}}]}"""
         data = gemini(ask)
         for c in data.get("characters", []):
             if c.get("id") and len(chars) < 4:
@@ -103,7 +111,12 @@ Return JSON: {"characters":[{"id":"","look":""}],"shots":[{"n":1,"prompt":"","ch
         got = {int(s.get("n", 0)): s for s in data.get("shots", [])}
         for i, line in enumerate(batch):
             s = got.get(i + 1) or {"prompt": f"Historical scene from {title}: {line}", "chars": []}
-            shots.append({"prompt": s["prompt"], "chars": [c for c in s.get("chars", []) if c in chars][:2]})
+            ids = [c for c in s.get("chars", []) if c in chars][:2]
+            outfits = s.get("outfits") if isinstance(s.get("outfits"), dict) else {}
+            for c in ids:
+                if outfits.get(c):
+                    worn[c] = str(outfits[c])
+            shots.append({"prompt": s["prompt"], "chars": ids, "outfits": {c: worn[c] for c in ids if c in worn}})
     return chars, shots
 
 
@@ -177,20 +190,15 @@ def cover(path, w, h):
     return im.crop((x, y, x + w, y + h))
 
 
-def moved(im, move, p):
-    """Smooth sub-pixel zoom or pan. p runs from 0 to 1."""
-    w, h = im.size
-    e = 0.5 - 0.5 * math.cos(math.pi * min(max(p, 0), 1))
-    z, cx, cy = 1.14, w / 2, h / 2
-    if move == "in": z = 1.02 + .16 * e
-    elif move == "out": z = 1.18 - .16 * e
-    vw, vh = w / z, h / z
-    fx, fy = w - vw, h - vh
-    if move in ("left", "right"):
-        cx = vw / 2 + fx * (e if move == "right" else 1 - e)
-    if move in ("up", "down"):
-        cy = vh / 2 + fy * (e if move == "down" else 1 - e)
-    return im.transform((w, h), Image.AFFINE, (vw / w, 0, cx - vw / 2, 0, vh / h, cy - vh / 2), Image.BICUBIC)
+def scene_of(job, image, move, frames, fx):
+    rgb = np.array(cover(image, job["w"], job["h"]))
+    return motion.Scene(rgb, np.load(image + f".{job['w']}.npy"), move, fx, frames, FPS)
+
+
+def prepare_depth(path, w, h):
+    target = f"{path}.{w}.npy"
+    if not Path(target).exists():
+        np.save(target, motion.depth_map(np.array(cover(path, w, h))))
 
 
 def caption(words, active, w, h, accent):
@@ -217,8 +225,12 @@ def caption(words, active, w, h, accent):
 
 def scene_clip(job):
     w, h, n = job["w"], job["h"], job["frames"]
-    im = cover(job["image"], w, h)
-    prev = moved(cover(job["prev"][0], w, h), job["prev"][1], 1) if job["prev"] else None
+    motion.cv2.setNumThreads(1)
+    scene = scene_of(job, job["image"], job["move"], n, job["fx"])
+    prev = None
+    if job["prev"]:
+        image, move, frames, fx = job["prev"]
+        prev = Image.fromarray(scene_of(job, image, move, frames, fx).frame(frames - 1))
     top = Image.new("RGBA", (w, h)); d = ImageDraw.Draw(top)
     d.text((w / 2, h * .035), CHANNEL.upper(), font=font(int(min(w, h) * .026)), fill=job["accent"], anchor="mm",
            stroke_width=2, stroke_fill="black")
@@ -234,9 +246,11 @@ def scene_clip(job):
     cache = {}
     for k in range(n):
         t = k / FPS
-        frame = moved(im, job["move"], k / max(n - 1, 1))
+        frame = Image.fromarray(scene.frame(k))
         if prev is not None and k < 8:
             frame = Image.blend(prev, frame, (k + 1) / 9)
+            if "shake" in job["fx"]:   # white flash on a dramatic cut
+                frame = Image.blend(frame, Image.new("RGB", (w, h), "white"), max(0, .45 - k * .09))
         frame.paste(top, (0, 0), top)
         for gi, g in enumerate(groups):
             end = groups[gi + 1][0][0] if gi + 1 < len(groups) else g[-1][1] + .4
@@ -272,12 +286,13 @@ def make(vid, fmt, title, text_units, mood, accent, chars):
     w, h = (1080, 1920) if short else (1920, 1080)
     gw, gh = (720, 1280) if short else (1280, 720)
     model = os.getenv("IMAGE_MODEL_SHORT" if short else "IMAGE_MODEL_LONG", "klein" if short else "schnell")
+    hybrid = model == "hybrid"            # reference-capable model only where a main character appears
     model = SCHNELL if model == "schnell" else KLEIN
 
     items = []   # (line, label, chapter title)
     for u in text_units:
         labels = list(u.get("labels") or [])
-        ls = lines_of(u["narration"], *((6, 18) if short else (15, 30)))
+        ls = lines_of(u["narration"], *((6, 18) if short else (20, 38)))
         step = max(1, len(ls) // (len(labels) or 1))
         for i, l in enumerate(ls):
             lab = labels[i // step] if labels and i % step == 0 and i // step < len(labels) else ""
@@ -294,19 +309,23 @@ def make(vid, fmt, title, text_units, mood, accent, chars):
     refs = {}
     if model == KLEIN:
         for cid, look in art["chars"].items():
-            refs[cid] = small_ref(picture(KLEIN, f"Character portrait, waist up, plain background: {look}", 512, 512))
+            refs[cid] = small_ref(picture(KLEIN, f"Close-up face portrait, head and shoulders, front view, plain grey background, simple dark collar, no hat: {look}", 512, 512))
 
     pics = []
     for n, shot in enumerate(art["shots"], 1):
         seen = [c for c in shot["chars"] if c in art["chars"]]
         prompt = shot["prompt"]
-        if model == KLEIN:
+        wear = shot.get("outfits", {})
+        use = SCHNELL if (hybrid and not seen) else model
+        if use == KLEIN:
             used = [c for c in seen if c in refs]
-            prompt += "".join(f" The person '{c}' looks exactly like the person in image {i}." for i, c in enumerate(used))
-            pics.append(picture(model, prompt, gw, gh, [refs[c] for c in used]))
+            prompt += "".join(f" The {c} has exactly the face of the person in image {i} ({art['chars'][c]}). Use only the face from that image. "
+                              f"In this scene the {c} wears {wear.get(c, 'clothing that fits the scene')}."
+                              for i, c in enumerate(used))
+            pics.append(picture(use, prompt, gw, gh, [refs[c] for c in used]))
         else:
-            prompt += "".join(f" {c}: {art['chars'][c]}." for c in seen)
-            pics.append(picture(model, prompt, gw, gh))
+            prompt += "".join(f" {c}: {art['chars'][c]}, wearing {wear.get(c, 'clothing that fits the scene')}." for c in seen)
+            pics.append(picture(use, prompt, gw, gh))
         print(f"{vid}: picture {n}/{len(art['shots'])}", flush=True)
 
     voiced = []
@@ -338,6 +357,13 @@ def make(vid, fmt, title, text_units, mood, accent, chars):
                          words=[(lead + a, lead + b, x) for a, b, x in words], out=str(WORK / f"{vid}_{i:03d}.mp4")))
         t_frames += frames
 
+    for n, pic in enumerate(pics, 1):
+        prepare_depth(str(pic), w, h)
+        print(f"{vid}: depth {n}/{len(pics)}", flush=True)
+    for i, job in enumerate(jobs):
+        job["fx"] = motion.effects_for(art["shots"][i]["prompt"] + " " + items[i][0])
+        if i:
+            job["prev"] = (job["prev"][0], job["prev"][1], jobs[i - 1]["frames"], jobs[i - 1]["fx"])
     with Pool(os.cpu_count() or 2) as pool:
         clips = pool.map(scene_clip, jobs)
     lst = WORK / f"{vid}.txt"; lst.write_text("".join(f"file '{Path(c).resolve()}'\n" for c in clips))
