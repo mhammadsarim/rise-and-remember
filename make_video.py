@@ -32,6 +32,51 @@ STYLE = STYLES.get(os.getenv("STYLE", "cinematic3d"), STYLES["cinematic3d"])
 MOVES = ["in", "out", "left", "right", "up", "in", "down", "out"]
 
 
+# ------------------------------------------------------------------ narrator: deep voice, suspenseful delivery
+base.VOICE = os.getenv("NARRATOR_VOICE", "en-US-ChristopherNeural")
+DELIVERY = {"rate": "-7%", "pitch": "-6Hz"}
+TURN = r"^(but|then|until|suddenly|yet|and then|what|no one|nobody)\b"
+DARK = r"\b(secret|died|dead|death|never|vanished|betray\w*|alone|silence|too late|no one|nobody|last)\b"
+ACTION = r"\b(battle|charge[ds]?|attack\w*|stormed|clash\w*|fled|raced|rushed)\b"
+
+
+async def _tts(text, voice, mp3_path):
+    import edge_tts
+    try:
+        comm = edge_tts.Communicate(text, voice, boundary="WordBoundary", **DELIVERY)
+    except TypeError:
+        comm = edge_tts.Communicate(text, voice, **DELIVERY)
+    words = []
+    with open(mp3_path, "wb") as fh:
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                fh.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                start = chunk["offset"] / 1e7
+                words.append((start, start + chunk["duration"] / 1e7, chunk["text"]))
+    return words
+
+
+base._tts = _tts
+
+
+def delivery(line, first):
+    """Speed, pitch and the dramatic silence before and after a line."""
+    t = line.lower().strip()
+    rate, pitch, before, after = -7, -6, 0.0, 0.0
+    if re.search(ACTION, t):
+        rate, pitch = 3, -3
+    if first:
+        rate, pitch, after = -10, -9, .45
+    if re.search(DARK, t):
+        rate, pitch, after = -15, -11, .4
+    if re.search(TURN, t):
+        before = .5
+    if t.endswith("?") or t.endswith("..."):
+        after = .6
+    return {"rate": f"{rate:+d}%", "pitch": f"{pitch:+d}Hz"}, before, after
+
+
 # ------------------------------------------------------------------ lines
 def lines_of(text, lo, hi):
     parts = []
@@ -332,10 +377,11 @@ def make(vid, fmt, title, text_units, mood, accent, chars):
     voiced = []
     for i, (line, _, _) in enumerate(items):
         wav = str(WORK / f"{vid}_{i:03d}.wav")
+        DELIVERY.update(delivery(line, i == 0)[0])
         words, dur = base.synth(line, wav)
         voiced.append([wav, words, dur])
     if short:
-        total = sum(v[2] for v in voiced) + .25 * len(voiced)
+        total = sum(v[2] for v in voiced) + .25 * len(voiced) + sum(sum(delivery(x[0], n == 0)[1:]) for n, x in enumerate(items))
         if total > 58:
             f = min(1.3, total / 58)
             for i, v in enumerate(voiced):
@@ -344,8 +390,9 @@ def make(vid, fmt, title, text_units, mood, accent, chars):
 
     jobs, audio, sfx, chapters, t_frames = [], [], [], [], 0
     for i, ((line, label, chapter), (wav, words, dur)) in enumerate(zip(items, voiced)):
-        lead = .8 if chapter else .1
-        frames = round((lead + dur + .15) * FPS)
+        _, before, after = delivery(line, i == 0)
+        lead = (.8 if chapter else .1) + before
+        frames = round((lead + dur + .15 + after) * FPS)
         start = t_frames / FPS
         if chapter:
             chapters.append({"start": 0 if not chapters else round(start, 1), "title": base.clean_text(chapter)}); sfx.append((start, "riser"))
